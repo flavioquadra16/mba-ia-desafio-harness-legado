@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# pre-commit: tipo (tsc) e lint (eslint)
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT" || exit 1
+fail=0
+echo "hook: tipo (tsc)"
+npx tsc --noEmit --pretty false -p api/tsconfig.json || fail=1
+npx tsc --noEmit --pretty false -p web/tsconfig.json || fail=1
+echo "hook: lint (eslint)"
+npx eslint api web -f json --max-warnings 0 >/dev/null || fail=1
+exit "$fail"
