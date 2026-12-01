@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { prisma } from './prisma'
 import { Ticket, TicketStatus } from '../domain/ticket'
 
@@ -11,9 +12,35 @@ export type TicketUpdate = Partial<Pick<Ticket, 'status' | 'assigneeId' | 'categ
 export interface TicketRepository {
   create(data: { title: string; description: string; customerId: string }): Promise<Ticket>
   findById(id: string): Promise<Ticket | null>
-  findByIdWithDetails(id: string): Promise<any | null>
+  findByIdWithDetails(id: string): Promise<TicketDetails | null>
   list(filter: TicketFilter, page: number, pageSize: number): Promise<{ items: Ticket[]; total: number }>
   update(id: string, data: TicketUpdate): Promise<Ticket>
+  stats(): Promise<TicketStats>
+}
+
+export type TicketDetails = Ticket & {
+  replies: Array<{
+    id: string
+    ticketId: string
+    authorId: string
+    body: string
+    createdAt: Date
+    author: { id: string; name: string; role: string }
+  }>
+  attachments: Array<{
+    id: string
+    ticketId: string
+    originalName: string
+    mimeType: string
+    sizeBytes: number
+    createdAt: Date
+  }>
+}
+
+export type TicketStats = {
+  byStatus: Record<string, number>
+  byCategory: Record<string, number>
+  byPriority: Record<string, number>
 }
 
 export class PrismaTicketRepository implements TicketRepository {
@@ -39,7 +66,7 @@ export class PrismaTicketRepository implements TicketRepository {
   }
 
   async list(filter: TicketFilter, page: number, pageSize: number) {
-    const where: any = {}
+    const where: Prisma.TicketWhereInput = {}
     if (filter.customerId) where.customerId = filter.customerId
     if (filter.status) where.status = filter.status
     const [items, total] = await Promise.all([
@@ -56,6 +83,31 @@ export class PrismaTicketRepository implements TicketRepository {
 
   update(id: string, data: TicketUpdate) {
     return prisma.ticket.update({ where: { id }, data })
+  }
+
+  async stats(): Promise<TicketStats> {
+    const [statusRows, categoryRows, priorityRows] = await Promise.all([
+      prisma.ticket.groupBy({ by: ['status'], _count: { _all: true } }),
+      prisma.ticket.groupBy({ by: ['category'], _count: { _all: true } }),
+      prisma.ticket.groupBy({ by: ['priority'], _count: { _all: true } }),
+    ])
+
+    const byStatus: Record<string, number> = { open: 0, in_progress: 0, resolved: 0 }
+    statusRows.forEach((row) => {
+      byStatus[row.status] = row._count._all
+    })
+
+    const byCategory: Record<string, number> = { billing: 0, technical: 0, account: 0, other: 0, untriaged: 0 }
+    categoryRows.forEach((row) => {
+      byCategory[row.category || 'untriaged'] = row._count._all
+    })
+
+    const byPriority: Record<string, number> = { low: 0, medium: 0, high: 0, urgent: 0, untriaged: 0 }
+    priorityRows.forEach((row) => {
+      byPriority[row.priority || 'untriaged'] = row._count._all
+    })
+
+    return { byStatus, byCategory, byPriority }
   }
 }
 

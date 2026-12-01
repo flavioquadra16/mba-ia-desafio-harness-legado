@@ -1,11 +1,16 @@
 import { z } from 'zod'
-import { HttpError } from '../http/errors'
+import { HttpError } from '../domain/http-error'
 import { CurrentUser, Ticket, TICKET_STATUSES, TicketStatus } from '../domain/ticket'
 import { TicketRepository } from '../repositories/ticket-repository'
 import { ReplyRepository } from '../repositories/reply-repository'
+import { userRepository } from '../repositories/user-repository'
+import { suggestReply as suggestReplyText } from '../integrations/ai-client'
+import { formatTicketRef } from '../utils/ticket-ref'
 import { notifyAssignee } from './notification-service'
 
-export const PAGE_SIZE = 20
+export { formatTicketRef }
+
+const PAGE_SIZE = 20
 
 const createTicketSchema = z.object({
   title: z.string().trim().min(3, 'Título deve ter entre 3 e 120 caracteres').max(120, 'Título deve ter entre 3 e 120 caracteres'),
@@ -20,15 +25,8 @@ const replySchema = z.object({
   body: z.string().trim().min(1, 'A resposta não pode ser vazia').max(5000, 'A resposta pode ter no máximo 5000 caracteres'),
 })
 
-export function formatTicketRef(ticket: { id: string; title: string }) {
-  return `#${ticket.id.slice(0, 8)} (${ticket.title})`
-}
-
-const SLA_HOURS = { urgent: 4, high: 8, medium: 24, low: 72 }
-
-export function calculateSlaDeadline(ticket: Pick<Ticket, 'createdAt' | 'priority'>) {
-  const hours = SLA_HOURS[ticket.priority || 'medium']
-  return new Date(ticket.createdAt.getTime() + hours * 60 * 60 * 1000)
+function queryString(value: unknown) {
+  return typeof value === 'string' ? value : undefined
 }
 
 export class TicketService {
@@ -48,15 +46,16 @@ export class TicketService {
     return this.tickets.create({ ...parsed.data, customerId: user.id })
   }
 
-  async list(user: CurrentUser, query: { status?: string; page?: string }) {
+  async list(user: CurrentUser, query: { status?: unknown; page?: unknown }) {
     let status: TicketStatus | undefined
-    if (query.status) {
-      if (!TICKET_STATUSES.includes(query.status as TicketStatus)) {
+    const statusQuery = queryString(query.status)
+    if (statusQuery) {
+      if (!TICKET_STATUSES.includes(statusQuery as TicketStatus)) {
         throw new HttpError(422, 'validation_error', 'Status inválido')
       }
-      status = query.status as TicketStatus
+      status = statusQuery as TicketStatus
     }
-    const page = Math.max(1, parseInt(query.page || '1', 10) || 1)
+    const page = Math.max(1, parseInt(queryString(query.page) || '1', 10) || 1)
     const filter = user.role === 'customer' ? { customerId: user.id, status } : { status }
     const { items, total } = await this.tickets.list(filter, page, PAGE_SIZE)
     return { items, page, pageSize: PAGE_SIZE, total }
@@ -113,5 +112,20 @@ export class TicketService {
       await this.tickets.update(id, { status: 'open' })
     }
     return reply
+  }
+
+  async suggestReply(user: CurrentUser, id: string) {
+    if (user.role === 'customer') {
+      throw new HttpError(403, 'forbidden', 'Só atendentes e admins podem pedir sugestão')
+    }
+    const ticket = await this.getById(user, id)
+    const customer = await userRepository.findById(ticket.customerId)
+    const customerName = customer ? customer.name : 'cliente'
+    const suggestion = await suggestReplyText({
+      customerName,
+      title: ticket.title,
+      description: ticket.description,
+    })
+    return { suggestion }
   }
 }
